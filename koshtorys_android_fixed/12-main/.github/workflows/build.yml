@@ -1,1 +1,64 @@
 
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf automake libtool libltdl-dev \
+            pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev autopoint gettext
+
+      - name: Buildozer
+        run: pip install buildozer==1.6.0 "cython<3.1" setuptools
+
+      # Виправлення помилки buildozer 1.6.0: не брати тестові (rc) build-tools
+      - name: Fix build-tools version
+        run: |
+          F=$(python -c "import buildozer.targets.android as a; print(a.__file__)")
+          sed -i 's/sorted(available_v_build_tools)\[-1\]/max(v for v in available_v_build_tools if not v.is_prerelease)/' "$F"
+          grep -n "is_prerelease" "$F"
+
+      # Виправлення python-for-android: створювати venv начисто, щоб pip не змішувався
+      - name: Fix python-for-android venv
+        run: |
+          git clone --depth 1 --branch master https://github.com/kivy/python-for-android "$HOME/p4a"
+          sed -i "s/'-m', 'venv', 'venv'/'-m', 'venv', '--clear', 'venv'/" "$HOME/p4a/pythonforandroid/build.py"
+          grep -n -- "--clear" "$HOME/p4a/pythonforandroid/build.py"
+          sed -i "/^\[app\]/a p4a.source_dir = $HOME/p4a" buildozer.spec
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.buildozer
+          key: buildozer-${{ hashFiles('buildozer.spec') }}
+
+      # charset-normalizer 3.5+ має Android-версію, яку python-for-android не вміє встановити
+      - name: Build
+        env:
+          PIP_CONSTRAINT: ${{ github.workspace }}/constraints.txt
+        run: |
+          echo "charset-normalizer==3.4.4" > constraints.txt
+          buildozer -v android debug
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: apk
+          path: bin/*.apk
